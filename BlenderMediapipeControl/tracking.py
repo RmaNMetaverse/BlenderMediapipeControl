@@ -84,13 +84,12 @@ tracking_state = TrackingData()
 active_thread = None
 
 class MediaPipeTrackerThread(threading.Thread):
-    def __init__(self, camera_index=0, target_fps=30, track_face=True, track_hands=True, show_floating_preview=True):
+    def __init__(self, camera_index=0, target_fps=30, track_face=True, track_hands=True):
         super().__init__()
         self.camera_index = camera_index
         self.target_fps = target_fps
         self.track_face = track_face
         self.track_hands = track_hands
-        self.show_floating_preview = show_floating_preview
         self.daemon = True
         self.running = False
         
@@ -150,9 +149,6 @@ class MediaPipeTrackerThread(threading.Thread):
         # Configure camera resolution for performance
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-
-        window_open = False
-        window_name = "MediaPipe Tracker Preview"
 
         prev_time = time.time()
         fps_accum = 0
@@ -470,33 +466,6 @@ class MediaPipeTrackerThread(threading.Thread):
             with tracking_state.lock:
                 tracking_state.preview_frame = preview_small
 
-            # Floating Window Display
-            if self.show_floating_preview:
-                try:
-                    # Check if window was closed by the user
-                    if window_open and cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
-                        self.show_floating_preview = False
-                        cv2.destroyWindow(window_name)
-                        window_open = False
-                    else:
-                        cv2.imshow(window_name, frame)
-                        cv2.waitKey(1)
-                        window_open = True
-                except Exception:
-                    try:
-                        cv2.imshow(window_name, frame)
-                        cv2.waitKey(1)
-                        window_open = True
-                    except Exception:
-                        pass
-            else:
-                if window_open:
-                    try:
-                        cv2.destroyWindow(window_name)
-                    except Exception:
-                        pass
-                    window_open = False
-
             # Sleep to match target FPS
             elapsed = time.time() - start_loop_time
             sleep_time = max(0.001, (1.0 / self.target_fps) - elapsed)
@@ -506,12 +475,6 @@ class MediaPipeTrackerThread(threading.Thread):
         cap.release()
         mp_hands.close()
         mp_face_mesh.close()
-        
-        if window_open:
-            try:
-                cv2.destroyWindow(window_name)
-            except Exception:
-                pass
 
         # Reset detection states
         with tracking_state.lock:

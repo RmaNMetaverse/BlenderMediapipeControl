@@ -24,7 +24,6 @@ def update_thread_flags(settings):
     if tracking.active_thread is not None:
         tracking.active_thread.track_face = settings.track_face
         tracking.active_thread.track_hands = settings.track_hands
-        tracking.active_thread.show_floating_preview = settings.show_floating_preview
 
 def update_preview_image(context):
     import numpy as np
@@ -94,7 +93,7 @@ def draw_callback_3d(self, context):
 
 def _draw_callback_3d_safe(self, context):
     settings = context.scene.mediapipe_settings
-    if not settings.draw_landmarks:
+    if not settings.show_3d_landmarks:
         return
         
     # Get anchor object matrix (default to Identity if none selected)
@@ -272,8 +271,7 @@ class MEDIAPIPE_OT_start_tracking(bpy.types.Operator):
             camera_index=camera_idx,
             target_fps=settings.fps,
             track_face=settings.track_face,
-            track_hands=settings.track_hands,
-            show_floating_preview=settings.show_floating_preview
+            track_hands=settings.track_hands
         )
         tracking.active_thread.start()
         
@@ -643,7 +641,7 @@ class MEDIAPIPE_PT_tracking_settings(bpy.types.Panel):
         box_viz = layout.box()
         box_viz.label(text="Viewport Visualizer", icon='RESTRICT_VIEW_OFF')
         col_v = box_viz.column(align=True)
-        col_v.prop(settings, "draw_landmarks", text="Draw 3D Skeletons")
+        col_v.prop(settings, "show_3d_landmarks", text="Show 3D Landmarks")
         col_v.prop(settings, "anchor_object", text="Anchor Object")
 
         # Video Preview monitor
@@ -653,7 +651,6 @@ class MEDIAPIPE_PT_tracking_settings(bpy.types.Panel):
         if settings.show_preview and settings.preview_image:
             box_preview.template_ID_preview(settings, "preview_image", new="", open="", unlink="")
         box_preview.prop(settings, "show_viewport_preview", text="Show Overlay in Viewport")
-        box_preview.prop(settings, "show_floating_preview", text="Show Floating Window")
 
 
 class MEDIAPIPE_PT_mappings(bpy.types.Panel):
@@ -785,12 +782,6 @@ class MediaPipeAddonSettings(bpy.types.PropertyGroup):
         description="Display real-time webcam video feed in the top-right corner of the 3D Viewport",
         default=True
     )
-    show_floating_preview: bpy.props.BoolProperty(
-        name="Show Floating Window",
-        description="Display real-time webcam video feed with skeleton overlay in a separate floating window",
-        default=True,
-        update=lambda self, context: update_thread_flags(self)
-    )
     preview_image: bpy.props.PointerProperty(
         name="Preview Image",
         description="Internal pointer property to hold webcam preview frame",
@@ -803,8 +794,8 @@ class MediaPipeAddonSettings(bpy.types.PropertyGroup):
         min=5,
         max=60
     )
-    draw_landmarks: bpy.props.BoolProperty(
-        name="Draw Landmarks",
+    show_3d_landmarks: bpy.props.BoolProperty(
+        name="Show 3D Landmarks",
         description="Draw detected face/hand landmarks in the 3D viewport",
         default=True
     )
