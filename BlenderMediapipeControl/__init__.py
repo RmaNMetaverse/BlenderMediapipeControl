@@ -1,9 +1,9 @@
 bl_info = {
-    "name": "MediaPipe Blender Tracker",
-    "author": "Antigravity",
+    "name": "Blender Mediapipe Control",
+    "author": "Arman Jangmiri (aka RmaN)",
     "version": (1, 0, 0),
     "blender": (3, 0, 0),
-    "location": "View3D > Sidebar > MediaPipe",
+    "location": "View3D > Sidebar > Mediapipe Control",
     "description": "Real-time hand and face tracking in Blender using MediaPipe. Map landmarks and gestures to modifiers, geometry nodes, shape keys, bones, and object properties.",
     "category": "Animation",
 }
@@ -19,6 +19,7 @@ from .ui import (
     MEDIAPIPE_OT_remove_mapping,
     MEDIAPIPE_OT_install_dependencies,
     MEDIAPIPE_OT_install_progress_reporter,
+    MEDIAPIPE_OT_scan_cameras,
     MEDIAPIPE_UL_mappings,
     MEDIAPIPE_PT_main,
     MEDIAPIPE_PT_installation,
@@ -37,6 +38,7 @@ classes = [
     MEDIAPIPE_OT_remove_mapping,
     MEDIAPIPE_OT_install_dependencies,
     MEDIAPIPE_OT_install_progress_reporter,
+    MEDIAPIPE_OT_scan_cameras,
     MEDIAPIPE_UL_mappings,
     MEDIAPIPE_PT_main,
     MEDIAPIPE_PT_installation,

@@ -74,6 +74,7 @@ class TrackingData:
         self.face_landmarks_3d = [] # list of (x, y, z)
         self.hand_l_landmarks_3d = []
         self.hand_r_landmarks_3d = []
+        self.preview_frame = None # Small numpy BGR frame for video preview
         self.fps = 0.0
 
 # Singleton instance of tracking data
@@ -83,10 +84,13 @@ tracking_state = TrackingData()
 active_thread = None
 
 class MediaPipeTrackerThread(threading.Thread):
-    def __init__(self, camera_index=0, target_fps=30):
+    def __init__(self, camera_index=0, target_fps=30, track_face=True, track_hands=True, show_floating_preview=True):
         super().__init__()
         self.camera_index = camera_index
         self.target_fps = target_fps
+        self.track_face = track_face
+        self.track_hands = track_hands
+        self.show_floating_preview = show_floating_preview
         self.daemon = True
         self.running = False
         
@@ -94,6 +98,14 @@ class MediaPipeTrackerThread(threading.Thread):
         self.running = False
         
     def run(self):
+        try:
+            self._run_safe()
+        except Exception as e:
+            import traceback
+            print(f"Blender Mediapipe Control - Tracker Thread crashed:\n{traceback.format_exc()}")
+            self.running = False
+
+    def _run_safe(self):
         self.running = True
         
         # Delay import of CV2 and MediaPipe until thread starts
@@ -103,7 +115,8 @@ class MediaPipeTrackerThread(threading.Thread):
             import mediapipe as mp
             import numpy as np
         except ImportError as e:
-            print(f"MediaPipe Tracker Thread failed to start: dependencies not found ({e})")
+            import traceback
+            print(f"Blender Mediapipe Control - Tracker Thread failed to start: dependencies not found\n{traceback.format_exc()}")
             self.running = False
             return
 
@@ -130,13 +143,16 @@ class MediaPipeTrackerThread(threading.Thread):
             cap = cv2.VideoCapture(self.camera_index)
             
         if not cap.isOpened():
-            print(f"MediaPipe Tracker: Failed to open camera {self.camera_index}")
+            print(f"Blender Mediapipe Control - Tracker Error: Failed to open camera {self.camera_index}")
             self.running = False
             return
 
         # Configure camera resolution for performance
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+        window_open = False
+        window_name = "MediaPipe Tracker Preview"
 
         prev_time = time.time()
         fps_accum = 0
@@ -171,9 +187,9 @@ class MediaPipeTrackerThread(threading.Thread):
             # Convert to RGB for MediaPipe
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             
-            # Process frame
-            hand_results = mp_hands.process(frame_rgb)
-            face_results = mp_face_mesh.process(frame_rgb)
+            # Process frame conditionally based on toggles
+            hand_results = mp_hands.process(frame_rgb) if self.track_hands else None
+            face_results = mp_face_mesh.process(frame_rgb) if self.track_face else None
             
             # Local copies of features to minimize lock hold time
             features_update = {}
@@ -186,7 +202,7 @@ class MediaPipeTrackerThread(threading.Thread):
             hand_r_detected = False
 
             # --- PROCESS FACE MESH ---
-            if face_results.multi_face_landmarks:
+            if face_results and face_results.multi_face_landmarks:
                 face_detected = True
                 landmarks = get_landmarks_list(face_results.multi_face_landmarks[0])
                 
@@ -302,8 +318,14 @@ class MediaPipeTrackerThread(threading.Thread):
                     lz = -(pt[1] - nose_pt[1]) * 2.0  # MediaPipe Y is down, positive down
                     face_lms_3d.append((lx, ly, lz))
 
+                # Draw facial landmarks on BGR frame for video preview
+                for idx in key_indices:
+                    lm = face_results.multi_face_landmarks[0].landmark[idx]
+                    cx, cy = int(lm.x * w), int(lm.y * h)
+                    cv2.circle(frame, (cx, cy), 1, (255, 220, 0), -1)
+
             # --- PROCESS HANDS ---
-            if hand_results.multi_hand_landmarks and hand_results.multi_handedness:
+            if hand_results and hand_results.multi_hand_landmarks and hand_results.multi_handedness:
                 for idx, hand_lms in enumerate(hand_results.multi_hand_landmarks):
                     handedness = hand_results.multi_handedness[idx].classification[0].label
                     # Note: MediaPipe returns mirrored label unless calibrated,
@@ -388,6 +410,29 @@ class MediaPipeTrackerThread(threading.Thread):
                         hand_r_detected = True
                         hand_r_lms_3d = lms_3d
 
+                    # Draw hand skeleton on BGR frame for video preview
+                    hand_connections = [
+                        (0, 1), (1, 2), (2, 3), (3, 4), # Thumb
+                        (0, 5), (5, 6), (6, 7), (7, 8), # Index
+                        (9, 10), (10, 11), (11, 12),    # Middle
+                        (13, 14), (14, 15), (15, 16),   # Ring
+                        (0, 17), (17, 18), (18, 19), (19, 20), # Pinky
+                        (5, 9), (9, 13), (13, 17)        # Knuckles
+                    ]
+                    skel_color = (0, 255, 0) if handedness == "Right" else (0, 0, 255)
+                    for start, end in hand_connections:
+                        lm1 = hand_lms.landmark[start]
+                        lm2 = hand_lms.landmark[end]
+                        pt1 = (int(lm1.x * w), int(lm1.y * h))
+                        pt2 = (int(lm2.x * w), int(lm2.y * h))
+                        cv2.line(frame, pt1, pt2, skel_color, 2)
+                        
+                    # Draw joints
+                    for lm in hand_lms.landmark:
+                        cx, cy = int(lm.x * w), int(lm.y * h)
+                        cv2.circle(frame, (cx, cy), 4, (255, 255, 255), -1)
+                        cv2.circle(frame, (cx, cy), 2, skel_color, -1)
+
             # Reset absent hand states
             if not hand_l_detected:
                 for k in list(tracking_state.features.keys()):
@@ -420,6 +465,38 @@ class MediaPipeTrackerThread(threading.Thread):
                 tracking_state.hand_l_landmarks_3d = hand_l_lms_3d
                 tracking_state.hand_r_landmarks_3d = hand_r_lms_3d
 
+            # Resize the drawn frame to 320x240 and write to global state
+            preview_small = cv2.resize(frame, (320, 240))
+            with tracking_state.lock:
+                tracking_state.preview_frame = preview_small
+
+            # Floating Window Display
+            if self.show_floating_preview:
+                try:
+                    # Check if window was closed by the user
+                    if window_open and cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
+                        self.show_floating_preview = False
+                        cv2.destroyWindow(window_name)
+                        window_open = False
+                    else:
+                        cv2.imshow(window_name, frame)
+                        cv2.waitKey(1)
+                        window_open = True
+                except Exception:
+                    try:
+                        cv2.imshow(window_name, frame)
+                        cv2.waitKey(1)
+                        window_open = True
+                    except Exception:
+                        pass
+            else:
+                if window_open:
+                    try:
+                        cv2.destroyWindow(window_name)
+                    except Exception:
+                        pass
+                    window_open = False
+
             # Sleep to match target FPS
             elapsed = time.time() - start_loop_time
             sleep_time = max(0.001, (1.0 / self.target_fps) - elapsed)
@@ -430,11 +507,18 @@ class MediaPipeTrackerThread(threading.Thread):
         mp_hands.close()
         mp_face_mesh.close()
         
+        if window_open:
+            try:
+                cv2.destroyWindow(window_name)
+            except Exception:
+                pass
+
         # Reset detection states
         with tracking_state.lock:
             tracking_state.face_detected = False
             tracking_state.hand_l_detected = False
             tracking_state.hand_r_detected = False
+            tracking_state.preview_frame = None
             tracking_state.fps = 0.0
             for k in tracking_state.features.keys():
                 tracking_state.features[k] = 0.0

@@ -1,4 +1,4 @@
-# MediaPipe Blender Tracker Addon
+# Blender Mediapipe Control
 
 A powerful, real-time hand and face tracking integration for Blender. This addon leverages Google MediaPipe and OpenCV to capture webcam data in a background thread and map features directly to Blender properties (such as Shape Keys, Modifiers, Geometry Nodes, Bones, and Object transforms).
 
@@ -22,7 +22,7 @@ A powerful, real-time hand and face tracking integration for Blender. This addon
 ### Method A: Direct Folder Link (Recommended for Developers)
 1. Copy or link this `BlenderMediaPipe` folder into your Blender scripts/addons directory:
    - **Windows**: `%USERPROFILE%\AppData\Roaming\Blender Foundation\Blender\<Version>\scripts\addons\blender_mediapipe`
-2. Open Blender, go to `Edit > Preferences > Add-ons`, search for **MediaPipe Blender Tracker**, and enable it.
+2. Open Blender, go to `Edit > Preferences > Add-ons`, search for **Blender Mediapipe Control**, and enable it.
 
 ### Method B: Zip Archive
 1. Zip this entire directory (make sure the files `__init__.py`, `tracking.py`, etc., are at the top level of the zip structure).

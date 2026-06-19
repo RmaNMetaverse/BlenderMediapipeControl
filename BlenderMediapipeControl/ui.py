@@ -10,6 +10,61 @@ from .mapping import MediaPipeMappingItem
 
 # Global variable to store viewport draw handler
 draw_handler = None
+draw_handler_2d = None
+
+# Detected cameras storage
+detected_cameras = [("0", "Default Camera (0)", "Probed device 0")]
+
+def get_cameras_callback(self, context):
+    global detected_cameras
+    return detected_cameras
+
+def update_thread_flags(settings):
+    from . import tracking
+    if tracking.active_thread is not None:
+        tracking.active_thread.track_face = settings.track_face
+        tracking.active_thread.track_hands = settings.track_hands
+        tracking.active_thread.show_floating_preview = settings.show_floating_preview
+
+def update_preview_image(context):
+    import numpy as np
+    
+    # Read frame from tracking state
+    frame = None
+    with tracking_state.lock:
+        if tracking_state.preview_frame is not None:
+            frame = tracking_state.preview_frame.copy()
+            
+    if frame is not None:
+        # Ensure the Blender image exists
+        img_name = "MediaPipe_Preview"
+        img = bpy.data.images.get(img_name)
+        if not img:
+            img = bpy.data.images.new(img_name, width=320, height=240, alpha=False)
+            
+        settings = context.scene.mediapipe_settings
+        if settings.preview_image != img:
+            settings.preview_image = img
+            
+        # Flip vertically for Blender coordinate system
+        rgb = frame[::-1, :, ::-1] # Flip V and convert BGR to RGB
+        h, w, c = rgb.shape
+        rgba = np.dstack((rgb, np.ones((h, w), dtype=rgb.dtype)))
+        pixels = (rgba.astype(np.float32) / 255.0).flatten()
+        
+        try:
+            img.pixels.foreach_set(pixels)
+            # Force load image pixels into GPU memory
+            try:
+                img.gl_load()
+            except Exception:
+                try:
+                    img.gl_touch()
+                except Exception:
+                    pass
+            img.tag_redraw()
+        except Exception:
+            pass
 
 def set_point_size(size):
     try:
@@ -24,7 +79,20 @@ def set_line_width(width):
         pass
 
 # 3D Viewport Drawing Callback
+draw_error_printed = False
+
 def draw_callback_3d(self, context):
+    global draw_error_printed
+    try:
+        _draw_callback_3d_safe(self, context)
+        draw_error_printed = False
+    except Exception as e:
+        if not draw_error_printed:
+            import traceback
+            print(f"Blender Mediapipe Control - Viewport Drawing Error:\n{traceback.format_exc()}")
+            draw_error_printed = True
+
+def _draw_callback_3d_safe(self, context):
     settings = context.scene.mediapipe_settings
     if not settings.draw_landmarks:
         return
@@ -100,6 +168,74 @@ def draw_callback_3d(self, context):
                 batch_lines.draw(shader)
 
 
+# 2D Viewport Drawing Callback (Webcam Feed Overlay)
+draw_error_2d_printed = False
+
+def draw_callback_2d(self, context):
+    global draw_error_2d_printed
+    try:
+        _draw_callback_2d_safe(self, context)
+        draw_error_2d_printed = False
+    except Exception as e:
+        if not draw_error_2d_printed:
+            import traceback
+            print(f"Blender Mediapipe Control - Viewport 2D Drawing Error:\n{traceback.format_exc()}")
+            draw_error_2d_printed = True
+
+def _draw_callback_2d_safe(self, context):
+    settings = context.scene.mediapipe_settings
+    if not settings.show_viewport_preview:
+        return
+        
+    img = bpy.data.images.get("MediaPipe_Preview")
+    if not img:
+        return
+        
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    
+    # Load texture from Blender Image
+    texture = gpu.texture.from_image(img)
+    if not texture:
+        return
+        
+    try:
+        shader = gpu.shader.from_builtin('2D_IMAGE')
+    except Exception:
+        try:
+            shader = gpu.shader.from_builtin('IMAGE')
+        except Exception:
+            return
+            
+    shader.bind()
+    
+    # Top-right corner positioning
+    width = context.region.width
+    height = context.region.height
+    
+    w = 240
+    h = 180
+    
+    x = width - w - 20
+    y = height - h - 20
+    
+    if x < 0: x = 0
+    if y < 0: y = 0
+    
+    vertices = (
+        (x, y), (x + w, y),
+        (x, y + h), (x + w, y + h)
+    )
+    tex_coords = (
+        (0, 0), (1, 0),
+        (0, 1), (1, 1)
+    )
+    
+    batch = batch_for_shader(shader, 'TRI_STRIP', {"pos": vertices, "texCoord": tex_coords})
+    shader.uniform_sampler("image", texture)
+    batch.draw(shader)
+
+
 # OPERATORS
 
 class MEDIAPIPE_OT_start_tracking(bpy.types.Operator):
@@ -120,14 +256,24 @@ class MEDIAPIPE_OT_start_tracking(bpy.types.Operator):
             tracking.active_thread = None
             
         # Register Viewport Drawing
-        global draw_handler
+        global draw_handler, draw_handler_2d
         if draw_handler is None:
             draw_handler = bpy.types.SpaceView3D.draw_handler_add(draw_callback_3d, (self, context), 'WINDOW', 'POST_VIEW')
+        if draw_handler_2d is None:
+            draw_handler_2d = bpy.types.SpaceView3D.draw_handler_add(draw_callback_2d, (self, context), 'WINDOW', 'POST_PIXEL')
             
         # Start tracking thread
+        try:
+            camera_idx = int(settings.camera_device)
+        except ValueError:
+            camera_idx = 0
+            
         tracking.active_thread = MediaPipeTrackerThread(
-            camera_index=settings.camera_index,
-            target_fps=settings.fps
+            camera_index=camera_idx,
+            target_fps=settings.fps,
+            track_face=settings.track_face,
+            track_hands=settings.track_hands,
+            show_floating_preview=settings.show_floating_preview
         )
         tracking.active_thread.start()
         
@@ -137,7 +283,7 @@ class MEDIAPIPE_OT_start_tracking(bpy.types.Operator):
         # Start modal listener operator
         bpy.ops.mediapipe.modal_listener('INVOKE_DEFAULT')
         
-        self.report({'INFO'}, f"MediaPipe: Tracking started (Camera {settings.camera_index})")
+        self.report({'INFO'}, f"Blender Mediapipe Control: Tracking started (Camera {settings.camera_device})")
         return {'FINISHED'}
 
 
@@ -156,18 +302,30 @@ class MEDIAPIPE_OT_stop_tracking(bpy.types.Operator):
             tracking.active_thread = None
             
         # Remove draw callback
-        global draw_handler
+        global draw_handler, draw_handler_2d
         if draw_handler is not None:
             bpy.types.SpaceView3D.draw_handler_remove(draw_handler, 'WINDOW')
             draw_handler = None
+        if draw_handler_2d is not None:
+            bpy.types.SpaceView3D.draw_handler_remove(draw_handler_2d, 'WINDOW')
+            draw_handler_2d = None
             
-        self.report({'INFO'}, "MediaPipe: Tracking stopped")
+        # Clear preview image to black
+        img = bpy.data.images.get("MediaPipe_Preview")
+        if img:
+            try:
+                img.pixels.foreach_set([0.0] * (320 * 240 * 4))
+                img.tag_redraw()
+            except Exception:
+                pass
+
+        self.report({'INFO'}, "Blender Mediapipe Control: Tracking stopped")
         return {'FINISHED'}
 
 
 class MEDIAPIPE_OT_modal_listener(bpy.types.Operator):
     bl_idname = "mediapipe.modal_listener"
-    bl_label = "MediaPipe Tracking Listener"
+    bl_label = "Blender Mediapipe Control Tracking Listener"
     bl_description = "Listens to background MediaPipe data and applies it to Blender in the main thread"
     
     _timer = None
@@ -185,6 +343,10 @@ class MEDIAPIPE_OT_modal_listener(bpy.types.Operator):
             from .mapping import apply_mappings
             apply_mappings(context, settings)
             
+            # Update video preview image in main thread
+            if settings.show_preview:
+                update_preview_image(context)
+                
             # Tag redrawing for viewports
             for area in context.screen.areas:
                 if area.type == 'VIEW_3D':
@@ -257,7 +419,7 @@ class MEDIAPIPE_OT_install_dependencies(bpy.types.Operator):
 
 class MEDIAPIPE_OT_install_progress_reporter(bpy.types.Operator):
     bl_idname = "mediapipe.install_progress_reporter"
-    bl_label = "MediaPipe Installation Reporter"
+    bl_label = "Blender Mediapipe Control Installation Reporter"
     
     _timer = None
     
@@ -270,7 +432,7 @@ class MEDIAPIPE_OT_install_progress_reporter(bpy.types.Operator):
             
             if not is_installing:
                 if DependencyInstaller.is_installed():
-                    self.report({'INFO'}, "MediaPipe and OpenCV installed successfully!")
+                    self.report({'INFO'}, "Blender Mediapipe Control dependencies installed successfully!")
                 else:
                     self.report({'ERROR'}, f"Installation failed. Check error log in panel.")
                 self.cancel(context)
@@ -289,6 +451,67 @@ class MEDIAPIPE_OT_install_progress_reporter(bpy.types.Operator):
         if self._timer:
             wm.event_timer_remove(self._timer)
             self._timer = None
+
+
+# Operator to scan system cameras
+class MEDIAPIPE_OT_scan_cameras(bpy.types.Operator):
+    bl_idname = "mediapipe.scan_cameras"
+    bl_label = "Scan Cameras"
+    bl_description = "Scan system for connected camera devices"
+    
+    def execute(self, context):
+        global detected_cameras
+        if not DependencyInstaller.is_installed():
+            self.report({'ERROR'}, "Dependencies not installed. Please install them first.")
+            return {'CANCELLED'}
+            
+        try:
+            import cv2
+        except ImportError:
+            self.report({'ERROR'}, "OpenCV could not be imported. Please reinstall dependencies.")
+            return {'CANCELLED'}
+            
+        found = []
+        import sys
+        # On Windows, try to use pygrabber to get friendly camera names and scan all connected cameras
+        if sys.platform == 'win32':
+            try:
+                from .install import LIB_DIR
+                if LIB_DIR not in sys.path:
+                    sys.path.append(LIB_DIR)
+                import importlib
+                importlib.invalidate_caches()
+                
+                from pygrabber.dshow_graph import FilterGraph
+                graph = FilterGraph()
+                devices = graph.get_input_devices()
+                for i, name in enumerate(devices):
+                    found.append((str(i), f"{name} (Index {i})", f"Device index {i}"))
+            except Exception as e:
+                print(f"Blender Mediapipe Control - PyGrabber scan failed: {e}")
+                
+        if not found:
+            # Fallback to OpenCV probe (scan up to 10 indices)
+            for i in range(10):
+                try:
+                    if sys.platform == 'win32':
+                        cap = cv2.VideoCapture(i, cv2.CAP_DSHOW)
+                    else:
+                        cap = cv2.VideoCapture(i)
+                except Exception:
+                    continue
+                if cap.isOpened():
+                    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                    found.append((str(i), f"Camera {i} ({w}x{h})", f"Device index {i}"))
+                    cap.release()
+                    
+        if not found:
+            found = [("0", "Default Camera (0)", "Probed device 0")]
+            
+        detected_cameras = found
+        self.report({'INFO'}, f"Scan finished: found {len(found)} devices")
+        return {'FINISHED'}
 
 
 # UI LISTS
@@ -311,11 +534,11 @@ class MEDIAPIPE_UL_mappings(bpy.types.UIList):
 # PANELS
 
 class MEDIAPIPE_PT_main(bpy.types.Panel):
-    bl_label = "MediaPipe Tracker"
+    bl_label = "Blender Mediapipe Control"
     bl_idname = "MEDIAPIPE_PT_main"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "MediaPipe"
+    bl_category = "Mediapipe Control"
     
     def draw(self, context):
         layout = self.layout
@@ -358,7 +581,7 @@ class MEDIAPIPE_PT_installation(bpy.types.Panel):
     bl_parent_id = "MEDIAPIPE_PT_main"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "MediaPipe"
+    bl_category = "Mediapipe Control"
     bl_options = {'DEFAULT_CLOSED'}
     
     def draw(self, context):
@@ -388,23 +611,49 @@ class MEDIAPIPE_PT_installation(bpy.types.Panel):
 
 
 class MEDIAPIPE_PT_tracking_settings(bpy.types.Panel):
-    bl_label = "Tracking Settings"
+    bl_label = "Tracking & Preview Settings"
     bl_idname = "MEDIAPIPE_PT_tracking_settings"
     bl_parent_id = "MEDIAPIPE_PT_main"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "MediaPipe"
+    bl_category = "Mediapipe Control"
     bl_options = {'DEFAULT_CLOSED'}
     
     def draw(self, context):
         layout = self.layout
         settings = context.scene.mediapipe_settings
         
-        col = layout.column(align=True)
-        col.prop(settings, "camera_index", text="Camera Index")
-        col.prop(settings, "fps", text="Target FPS")
-        col.prop(settings, "draw_landmarks", text="Draw Viewport Mesh")
-        col.prop(settings, "anchor_object", text="Draw Anchor Object")
+        # Camera device list and Scan button
+        box_cam = layout.box()
+        box_cam.label(text="Webcam Setup", icon='CAMERA_DATA')
+        row = box_cam.row(align=True)
+        row.prop(settings, "camera_device", text="")
+        row.operator("mediapipe.scan_cameras", icon='FILE_REFRESH', text="")
+        
+        box_cam.prop(settings, "fps", text="Target FPS")
+        
+        # Toggles
+        box_toggle = layout.box()
+        box_toggle.label(text="Tracking Features", icon='FILTER')
+        col_t = box_toggle.column(align=True)
+        col_t.prop(settings, "track_face")
+        col_t.prop(settings, "track_hands")
+        
+        # Viewport visualization settings
+        box_viz = layout.box()
+        box_viz.label(text="Viewport Visualizer", icon='RESTRICT_VIEW_OFF')
+        col_v = box_viz.column(align=True)
+        col_v.prop(settings, "draw_landmarks", text="Draw 3D Skeletons")
+        col_v.prop(settings, "anchor_object", text="Anchor Object")
+
+        # Video Preview monitor
+        box_preview = layout.box()
+        box_preview.label(text="Video Preview Monitor", icon='IMAGE_DATA')
+        box_preview.prop(settings, "show_preview", text="Show Live Feed in Panel")
+        if settings.show_preview and settings.preview_image:
+            box_preview.template_ID_preview(settings, "preview_image", new="", open="", unlink="")
+        box_preview.prop(settings, "show_viewport_preview", text="Show Overlay in Viewport")
+        box_preview.prop(settings, "show_floating_preview", text="Show Floating Window")
 
 
 class MEDIAPIPE_PT_mappings(bpy.types.Panel):
@@ -413,7 +662,7 @@ class MEDIAPIPE_PT_mappings(bpy.types.Panel):
     bl_parent_id = "MEDIAPIPE_PT_main"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "MediaPipe"
+    bl_category = "Mediapipe Control"
     
     def draw(self, context):
         layout = self.layout
@@ -433,7 +682,7 @@ class MEDIAPIPE_PT_mapping_editor(bpy.types.Panel):
     bl_parent_id = "MEDIAPIPE_PT_main"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "MediaPipe"
+    bl_category = "Mediapipe Control"
     
     def draw(self, context):
         layout = self.layout
@@ -509,11 +758,43 @@ class MEDIAPIPE_PT_mapping_editor(bpy.types.Panel):
 # ADDON SETTINGS PropertyGroup
 
 class MediaPipeAddonSettings(bpy.types.PropertyGroup):
-    camera_index: bpy.props.IntProperty(
-        name="Camera Index",
-        description="Index of the system video capture device (usually 0 for default webcam)",
-        default=0,
-        min=0
+    camera_device: bpy.props.EnumProperty(
+        name="Camera Device",
+        description="Select the system camera device to use for tracking",
+        items=get_cameras_callback
+    )
+    track_face: bpy.props.BoolProperty(
+        name="Track Face",
+        description="Enable facial landmarks tracking",
+        default=True,
+        update=lambda self, context: update_thread_flags(self)
+    )
+    track_hands: bpy.props.BoolProperty(
+        name="Track Hands",
+        description="Enable hands and fingers tracking",
+        default=True,
+        update=lambda self, context: update_thread_flags(self)
+    )
+    show_preview: bpy.props.BoolProperty(
+        name="Show Video Preview",
+        description="Display real-time webcam video feed with skeleton overlay inside the panel",
+        default=True
+    )
+    show_viewport_preview: bpy.props.BoolProperty(
+        name="Show Viewport Overlay",
+        description="Display real-time webcam video feed in the top-right corner of the 3D Viewport",
+        default=True
+    )
+    show_floating_preview: bpy.props.BoolProperty(
+        name="Show Floating Window",
+        description="Display real-time webcam video feed with skeleton overlay in a separate floating window",
+        default=True,
+        update=lambda self, context: update_thread_flags(self)
+    )
+    preview_image: bpy.props.PointerProperty(
+        name="Preview Image",
+        description="Internal pointer property to hold webcam preview frame",
+        type=bpy.types.Image
     )
     fps: bpy.props.IntProperty(
         name="Target FPS",

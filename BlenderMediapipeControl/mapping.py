@@ -209,6 +209,9 @@ class MediaPipeMappingItem(bpy.types.PropertyGroup):
     invert: bpy.props.BoolProperty(name="Invert Mapping", default=False, description="Invert the source value calculation")
 
 
+# Track which mapping has already printed an error to avoid console spamming
+errored_mappings = set()
+
 def apply_mappings(context, settings):
     """Loop through all active mappings, calculate output, and apply to Blender properties."""
     
@@ -372,8 +375,13 @@ def apply_mappings(context, settings):
                         # Set attribute
                         setattr(target, attr, mapped_val)
                     
+            # If we reach here without exception, it was successful!
+            if mapping.name in errored_mappings:
+                print(f"Blender Mediapipe Control - Mapping '{mapping.name}' recovered (Success)")
+                errored_mappings.remove(mapping.name)
+                
         except Exception as e:
-            # Silently catch mapping exceptions to avoid spamming the console
-            # but you can print for debugging
-            # print(f"MediaPipe Mapping Error in {mapping.name}: {e}")
-            pass
+            if mapping.name not in errored_mappings:
+                import traceback
+                print(f"Blender Mediapipe Control - Mapping Error in '{mapping.name}':\n{traceback.format_exc()}")
+                errored_mappings.add(mapping.name)
