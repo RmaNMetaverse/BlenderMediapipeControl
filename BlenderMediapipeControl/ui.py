@@ -801,7 +801,21 @@ class MEDIAPIPE_PT_mapping_editor(bpy.types.Panel):
         # Live value display
         with tracking_state.lock:
             val = tracking_state.features.get(mapping.source_prop, 0.0)
-        box_src.label(text=f"Live Value: {val:.3f}", icon='PLAY')
+            
+        row_live = box_src.row(align=True)
+        row_live.label(text=f"Live Value: {val:.3f}", icon='PLAY')
+        row_live.prop(settings, "show_all_live_values", text="All Values", toggle=True, icon='HIDE_OFF' if settings.show_all_live_values else 'HIDE_ON')
+        
+        if settings.show_all_live_values:
+            box_all = box_src.box()
+            box_all.label(text="All Detected Features:", icon='INFO')
+            grid = box_all.grid_flow(columns=2, align=True)
+            with tracking_state.lock:
+                features_copy = tracking_state.features.copy()
+            for key, value in sorted(features_copy.items()):
+                is_active = (key == mapping.source_prop)
+                lbl_text = f"* {key}: {value:.3f}" if is_active else f"{key}: {value:.3f}"
+                grid.label(text=lbl_text, icon='PLAY' if is_active else 'DOT')
         
         # --- TARGET SECTION ---
         box_tgt = layout.box()
@@ -911,4 +925,9 @@ class MediaPipeAddonSettings(bpy.types.PropertyGroup):
     active_mapping_index: bpy.props.IntProperty(
         name="Active Mapping Index",
         default=-1
+    )
+    show_all_live_values: bpy.props.BoolProperty(
+        name="Show All Live Values",
+        description="Display real-time readout of all MediaPipe tracking features in the panel",
+        default=False
     )

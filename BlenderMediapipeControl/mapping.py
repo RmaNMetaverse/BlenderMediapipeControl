@@ -391,6 +391,7 @@ import re
 
 def set_mapping_target(mapping, id_type, id_name, path_from_id, prop_identifier, prop_index):
     """Sets target fields on a MediaPipeMappingItem based on resolved ID block and path details."""
+    import re
     if id_type == 'Object':
         obj = bpy.data.objects.get(id_name)
         if not obj:
@@ -427,27 +428,33 @@ def set_mapping_target(mapping, id_type, id_name, path_from_id, prop_identifier,
             if len(parts) >= 2:
                 mod_name = parts[1]
                 mod = obj.modifiers.get(mod_name)
-                if mod:
-                    if mod.type == 'NODES':
-                        mapping.target_type = 'GEOMETRY_NODE'
-                        mapping.target_modifier = mod_name
-                        socket_name = prop_identifier
-                        if mod.node_group:
-                            if hasattr(mod.node_group, "interface"):
-                                for item in mod.node_group.interface.items:
-                                    if item.item_type == 'SOCKET' and item.in_out == 'INPUT' and item.identifier == prop_identifier:
-                                        socket_name = item.name
-                                        break
-                            else:
-                                for inp in mod.node_group.inputs:
-                                    if inp.identifier == prop_identifier:
-                                        socket_name = inp.name
-                                        break
-                        mapping.target_gn_input = socket_name
-                    else:
-                        mapping.target_type = 'MODIFIER'
-                        mapping.target_modifier = mod_name
-                        mapping.target_modifier_prop = prop_identifier
+                
+                # Check modifier type (fall back to MODIFIER if not found or not NODES)
+                if mod and mod.type == 'NODES':
+                    mapping.target_type = 'GEOMETRY_NODE'
+                    mapping.target_modifier = mod_name
+                    socket_name = prop_identifier
+                    if mod.node_group:
+                        if hasattr(mod.node_group, "interface"):
+                            for item in mod.node_group.interface.items:
+                                if item.item_type == 'SOCKET' and item.in_out == 'INPUT' and item.identifier == prop_identifier:
+                                    socket_name = item.name
+                                    break
+                        else:
+                            for inp in mod.node_group.inputs:
+                                if inp.identifier == prop_identifier:
+                                    socket_name = inp.name
+                                    break
+                    mapping.target_gn_input = socket_name
+                else:
+                    mapping.target_type = 'MODIFIER'
+                    mapping.target_modifier = mod_name
+                    mapping.target_modifier_prop = prop_identifier
+            else:
+                mapping.target_type = 'CUSTOM'
+                mapping.target_custom_path = f"objects['{id_name}'].{path_from_id}.{prop_identifier}"
+                if prop_index >= 0:
+                    mapping.target_custom_path += f"[{prop_index}]"
                         
         # Check if it's a pose bone
         elif path_from_id.startswith('pose.bones['):
@@ -473,6 +480,16 @@ def set_mapping_target(mapping, id_type, id_name, path_from_id, prop_identifier,
                     mapping.target_custom_path = f"objects['{id_name}'].{path_from_id}.{prop_identifier}"
                     if prop_index >= 0:
                         mapping.target_custom_path += f"[{prop_index}]"
+            else:
+                mapping.target_type = 'CUSTOM'
+                mapping.target_custom_path = f"objects['{id_name}'].{path_from_id}.{prop_identifier}"
+                if prop_index >= 0:
+                    mapping.target_custom_path += f"[{prop_index}]"
+        else:
+            mapping.target_type = 'CUSTOM'
+            mapping.target_custom_path = f"objects['{id_name}'].{path_from_id}.{prop_identifier}"
+            if prop_index >= 0:
+                mapping.target_custom_path += f"[{prop_index}]"
                         
     elif id_type == 'Key':
         key_name = ""
@@ -488,9 +505,16 @@ def set_mapping_target(mapping, id_type, id_name, path_from_id, prop_identifier,
                     target_obj = o
                     break
                     
-        if target_obj and key_name:
+        # Fall back to active object if it has shape keys
+        if not target_obj:
+            active_obj = bpy.context.active_object if hasattr(bpy.context, "active_object") else None
+            if active_obj and active_obj.data and hasattr(active_obj.data, "shape_keys") and active_obj.data.shape_keys:
+                target_obj = active_obj
+                
+        if key_name:
             mapping.target_type = 'SHAPE_KEY'
-            mapping.target_object = target_obj
+            if target_obj:
+                mapping.target_object = target_obj
             mapping.target_shape_key = key_name
         else:
             mapping.target_type = 'CUSTOM'
