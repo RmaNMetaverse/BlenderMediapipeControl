@@ -36,6 +36,13 @@ class TrackingData:
             "face_yaw": 0.0,
             "face_pitch": 0.0,
             "face_roll": 0.0,
+            "face_eye_l_look_x": 0.0,
+            "face_eye_l_look_y": 0.0,
+            "face_eye_r_look_x": 0.0,
+            "face_eye_r_look_y": 0.0,
+            "face_mouth_smile": 0.0,
+            "face_brow_inner_raise": 0.0,
+            "face_nose_sneer": 0.0,
             
             # Left Hand Features
             "hand_l_present": 0.0,
@@ -47,6 +54,9 @@ class TrackingData:
             "hand_l_middle_curl": 0.0,
             "hand_l_ring_curl": 0.0,
             "hand_l_pinky_curl": 0.0,
+            "hand_l_yaw": 0.0,
+            "hand_l_pitch": 0.0,
+            "hand_l_roll": 0.0,
             "hand_l_gesture_fist": 0.0,
             "hand_l_gesture_five": 0.0,
             "hand_l_gesture_peace": 0.0,
@@ -63,6 +73,9 @@ class TrackingData:
             "hand_r_middle_curl": 0.0,
             "hand_r_ring_curl": 0.0,
             "hand_r_pinky_curl": 0.0,
+            "hand_r_yaw": 0.0,
+            "hand_r_pitch": 0.0,
+            "hand_r_roll": 0.0,
             "hand_r_gesture_fist": 0.0,
             "hand_r_gesture_five": 0.0,
             "hand_r_gesture_peace": 0.0,
@@ -271,6 +284,47 @@ class MediaPipeTrackerThread(threading.Thread):
                 features_update["face_pitch"] = pitch
                 features_update["face_roll"] = roll
                 
+                # Left eye gaze: outer corner 33, inner 133, iris 468, eyelids 159/145
+                p_eye_l_33 = np.array(landmarks[33])
+                p_eye_l_133 = np.array(landmarks[133])
+                p_iris_l = np.array(landmarks[468])
+                p_eye_l_center = (p_eye_l_33 + p_eye_l_133) / 2.0
+                v_iris_l_offset = p_iris_l - p_eye_l_center
+                look_l_x = np.dot(v_iris_l_offset, v_right) / (face_scale * 0.04)
+                look_l_y = np.dot(v_iris_l_offset, v_up) / (face_scale * 0.03)
+                features_update["face_eye_l_look_x"] = max(-1.0, min(1.0, look_l_x))
+                features_update["face_eye_l_look_y"] = max(-1.0, min(1.0, look_l_y))
+                
+                # Right eye gaze: inner corner 362, outer 263, iris 473, eyelids 386/374
+                p_eye_r_362 = np.array(landmarks[362])
+                p_eye_r_263 = np.array(landmarks[263])
+                p_iris_r = np.array(landmarks[473])
+                p_eye_r_center = (p_eye_r_362 + p_eye_r_263) / 2.0
+                v_iris_r_offset = p_iris_r - p_eye_r_center
+                look_r_x = np.dot(v_iris_r_offset, v_right) / (face_scale * 0.04)
+                look_r_y = np.dot(v_iris_r_offset, v_up) / (face_scale * 0.03)
+                features_update["face_eye_r_look_x"] = max(-1.0, min(1.0, look_r_x))
+                features_update["face_eye_r_look_y"] = max(-1.0, min(1.0, look_r_y))
+                
+                # Mouth Smile/Frown: corners 61, 291, lips center average 13, 14
+                p_mouth_l = np.array(landmarks[61])
+                p_mouth_r = np.array(landmarks[291])
+                p_mouth_center = (np.array(landmarks[13]) + np.array(landmarks[14])) / 2.0
+                smile_l = np.dot(p_mouth_l - p_mouth_center, v_up) / face_scale
+                smile_r = np.dot(p_mouth_r - p_mouth_center, v_up) / face_scale
+                smile_val = (smile_l + smile_r) / 2.0
+                features_update["face_mouth_smile"] = max(-1.0, min(1.0, (smile_val - (-0.035)) / 0.065))
+                
+                # Inner Eyebrows Raise: eyebrows 70, 300, eyes centers eye_l_center, eye_r_center
+                left_inner = np.dot(np.array(landmarks[70]) - p_eye_l_center, v_up) / face_scale
+                right_inner = np.dot(np.array(landmarks[300]) - p_eye_r_center, v_up) / face_scale
+                brow_inner = (left_inner + right_inner) / 2.0
+                features_update["face_brow_inner_raise"] = max(0.0, min(1.0, (brow_inner - 0.13) / 0.07))
+                
+                # Nose Sneer: bridge 9 to tip 4
+                sneer_dist = dist_3d(landmarks[9], landmarks[4]) / face_scale
+                features_update["face_nose_sneer"] = max(0.0, min(1.0, (0.160 - sneer_dist) / 0.035))
+                
                 # Jaw Y (distance between nose tip 4 and chin 152)
                 jaw_dist = dist_3d(landmarks[4], landmarks[152])
                 features_update["face_jaw_y"] = max(0.0, min(1.0, (jaw_dist / face_scale - 0.7) / 0.3))
@@ -381,6 +435,35 @@ class MediaPipeTrackerThread(threading.Thread):
                         lz = -(pt[1] - wrist[1]) * 2.0
                         lms_3d.append((lx, ly, lz))
 
+                    # Calculate palm rotation yaw, pitch, roll
+                    p0 = np.array(landmarks[0])
+                    p5 = np.array(landmarks[5])
+                    p17 = np.array(landmarks[17])
+                    
+                    v_forward = p5 - p0
+                    v_side = p17 - p5
+                    
+                    v_f_norm = np.linalg.norm(v_forward)
+                    v_s_norm = np.linalg.norm(v_side)
+                    if v_f_norm > 0.0001 and v_s_norm > 0.0001:
+                        v_forward = v_forward / v_f_norm
+                        v_side = v_side / v_s_norm
+                        
+                        v_normal = np.cross(v_forward, v_side)
+                        v_n_norm = np.linalg.norm(v_normal)
+                        if v_n_norm > 0.0001:
+                            v_normal = v_normal / v_n_norm
+                            v_side = np.cross(v_normal, v_forward)
+                            
+                            # Palm Orientation Euler Angles (radians)
+                            h_yaw = math.atan2(v_normal[0], v_normal[2])
+                            h_pitch = math.atan2(-v_normal[1], math.sqrt(v_normal[0]**2 + v_normal[2]**2))
+                            h_roll = math.atan2(v_side[1], v_side[0])
+                        else:
+                            h_yaw, h_pitch, h_roll = 0.0, 0.0, 0.0
+                    else:
+                        h_yaw, h_pitch, h_roll = 0.0, 0.0, 0.0
+
                     # Update appropriate features
                     prefix = "hand_l_" if handedness == "Left" else "hand_r_"
                     
@@ -388,6 +471,9 @@ class MediaPipeTrackerThread(threading.Thread):
                     features_update[prefix + "x"] = hx
                     features_update[prefix + "y"] = hy
                     features_update[prefix + "z"] = hz
+                    features_update[prefix + "yaw"] = h_yaw
+                    features_update[prefix + "pitch"] = h_pitch
+                    features_update[prefix + "roll"] = h_roll
                     features_update[prefix + "thumb_curl"] = thumb_curl
                     features_update[prefix + "index_curl"] = index_curl
                     features_update[prefix + "middle_curl"] = middle_curl
@@ -437,6 +523,12 @@ class MediaPipeTrackerThread(threading.Thread):
             if not hand_r_detected:
                 for k in list(tracking_state.features.keys()):
                     if k.startswith("hand_r_"):
+                        features_update[k] = 0.0
+                        
+            # Reset absent face states
+            if not face_detected:
+                for k in list(tracking_state.features.keys()):
+                    if k.startswith("face_"):
                         features_update[k] = 0.0
 
             # Calculate thread FPS

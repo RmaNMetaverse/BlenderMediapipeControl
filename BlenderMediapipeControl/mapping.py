@@ -89,6 +89,13 @@ def get_source_props_callback(self, context):
             ("face_roll", "Head Roll (Tilt)", "Head roll angle in radians"),
             ("face_jaw_y", "Jaw Y (Open)", "Jaw height coordinate (0-1)"),
             ("face_jaw_x", "Jaw X (Side-to-Side)", "Jaw side-to-side coordinate (-1 to 1)"),
+            ("face_eye_l_look_x", "Left Eye Look X", "Left eye gaze look direction X (-1 to 1)"),
+            ("face_eye_l_look_y", "Left Eye Look Y", "Left eye gaze look direction Y (-1 to 1)"),
+            ("face_eye_r_look_x", "Right Eye Look X", "Right eye gaze look direction X (-1 to 1)"),
+            ("face_eye_r_look_y", "Right Eye Look Y", "Right eye gaze look direction Y (-1 to 1)"),
+            ("face_mouth_smile", "Mouth Smile/Frown", "Mouth smile/frown direction (-1 to 1)"),
+            ("face_brow_inner_raise", "Inner Eyebrow Raise", "Inner eyebrows raise (0-1)"),
+            ("face_nose_sneer", "Nose Sneer/Wrinkle", "Nose sneer/wrinkle expression (0-1)"),
         ]
     else:
         # Hands
@@ -104,6 +111,9 @@ def get_source_props_callback(self, context):
             (prefix + "middle_curl", name_prefix + "Middle Finger Curl", "Curl value of the middle finger (0-1)"),
             (prefix + "ring_curl", name_prefix + "Ring Finger Curl", "Curl value of the ring finger (0-1)"),
             (prefix + "pinky_curl", name_prefix + "Pinky Finger Curl", "Curl value of the pinky finger (0-1)"),
+            (prefix + "yaw", name_prefix + "Palm Yaw", "Palm orientation yaw angle in radians"),
+            (prefix + "pitch", name_prefix + "Palm Pitch", "Palm orientation pitch angle in radians"),
+            (prefix + "roll", name_prefix + "Palm Roll", "Palm orientation roll angle in radians"),
             (prefix + "gesture_fist", name_prefix + "Gesture: Fist", "1.0 if hand is in a fist, 0.0 otherwise"),
             (prefix + "gesture_five", name_prefix + "Gesture: Open Hand", "1.0 if hand is open, 0.0 otherwise"),
             (prefix + "gesture_peace", name_prefix + "Gesture: Peace", "1.0 if hand is in a peace sign, 0.0 otherwise"),
@@ -111,6 +121,14 @@ def get_source_props_callback(self, context):
             (prefix + "gesture_ok", name_prefix + "Gesture: OK Sign", "1.0 if hand is in an OK sign, 0.0 otherwise"),
         ]
     return items
+
+def update_source_type(self, context):
+    """Callback when source_type changes. Resets source_prop if invalid in new items list."""
+    items = get_source_props_callback(self, context)
+    if items:
+        valid_keys = {item[0] for item in items}
+        if self.source_prop not in valid_keys:
+            self.source_prop = items[0][0]
 
 class MediaPipeMappingItem(bpy.types.PropertyGroup):
     name: bpy.props.StringProperty(name="Name", default="New Mapping")
@@ -124,7 +142,8 @@ class MediaPipeMappingItem(bpy.types.PropertyGroup):
             ('LEFT_HAND', 'Left Hand', 'Tracking features of the left hand'),
             ('RIGHT_HAND', 'Right Hand', 'Tracking features of the right hand'),
         ],
-        default='FACE'
+        default='FACE',
+        update=update_source_type
     )
     
     # Source property will be populated dynamically in the UI
