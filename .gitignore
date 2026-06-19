@@ -1,1 +1,15 @@
+# Python byte-caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Addon zip packages (handled manually by user)
 *.zip
+
+# Agent configurations and logs
+.agents/
+.gemini/
+brain/
+scratch/
+temp/
