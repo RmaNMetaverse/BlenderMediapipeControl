@@ -6,7 +6,7 @@ import mathutils
 from .tracking import tracking_state, MediaPipeTrackerThread
 from . import tracking
 from .install import DependencyInstaller
-from .mapping import MediaPipeMappingItem
+from .mapping import MediaPipeMappingItem, parse_and_set_clipboard_target, set_mapping_target
 
 # Global variable to store viewport draw handler
 draw_handler = None
@@ -399,6 +399,102 @@ class MEDIAPIPE_OT_remove_mapping(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class MEDIAPIPE_OT_paste_target(bpy.types.Operator):
+    bl_idname = "mediapipe.paste_target"
+    bl_label = "Paste Copied Blender Path"
+    bl_description = "Automatically parse and assign the target property from your clipboard"
+    
+    @classmethod
+    def poll(cls, context):
+        settings = context.scene.mediapipe_settings
+        return settings.active_mapping_index >= 0 and settings.active_mapping_index < len(settings.mappings)
+        
+    def execute(self, context):
+        settings = context.scene.mediapipe_settings
+        mapping = settings.mappings[settings.active_mapping_index]
+        clipboard = context.window_manager.clipboard
+        active_obj_name = context.active_object.name if context.active_object else ""
+        
+        success, message = parse_and_set_clipboard_target(mapping, clipboard, active_obj_name)
+        if success:
+            self.report({'INFO'}, message)
+        else:
+            self.report({'WARNING'}, f"Failed to parse clipboard: {message}")
+            
+        return {'FINISHED'}
+
+
+class MEDIAPIPE_OT_map_active_property(bpy.types.Operator):
+    bl_idname = "mediapipe.map_active_property"
+    bl_label = "Map to MediaPipe Active Item"
+    bl_description = "Map this property as the target for the active MediaPipe mapping"
+    bl_options = {'INTERNAL', 'UNDO'}
+    
+    id_type: bpy.props.StringProperty()
+    id_name: bpy.props.StringProperty()
+    path_from_id: bpy.props.StringProperty()
+    prop_identifier: bpy.props.StringProperty()
+    prop_index: bpy.props.IntProperty(default=-1)
+    
+    def execute(self, context):
+        settings = context.scene.mediapipe_settings
+        
+        # Ensure we have at least one mapping, create one if not
+        if not settings.mappings:
+            mapping = settings.mappings.add()
+            mapping.name = f"Mapping {len(settings.mappings)}"
+            settings.active_mapping_index = 0
+            
+        idx = settings.active_mapping_index
+        if idx < 0 or idx >= len(settings.mappings):
+            settings.active_mapping_index = len(settings.mappings) - 1
+            idx = settings.active_mapping_index
+            
+        mapping = settings.mappings[idx]
+        
+        set_mapping_target(
+            mapping,
+            id_type=self.id_type,
+            id_name=self.id_name,
+            path_from_id=self.path_from_id,
+            prop_identifier=self.prop_identifier,
+            prop_index=self.prop_index
+        )
+        
+        # Set descriptive mapping name if it is default
+        if mapping.name.startswith("Mapping ") or mapping.name == "New Mapping":
+            mapping.name = f"{self.prop_identifier} ({self.id_name})"
+            
+        self.report({'INFO'}, f"Successfully mapped target to '{self.prop_identifier}' on {self.id_type} '{self.id_name}'")
+        return {'FINISHED'}
+
+
+def draw_button_context_menu(self, context):
+    """Draw entry in Blender's right-click button context menu."""
+    ptr = getattr(context, "button_pointer", None)
+    prop = getattr(context, "button_prop", None)
+    if not ptr or not prop:
+        return
+        
+    id_data = getattr(ptr, "id_data", None)
+    if not id_data:
+        return
+        
+    layout = self.layout
+    layout.separator()
+    
+    op = layout.operator(
+        "mediapipe.map_active_property",
+        text="Map to MediaPipe Active Item",
+        icon='POSE_HLT'
+    )
+    op.id_type = id_data.rna_type.name
+    op.id_name = id_data.name
+    op.path_from_id = ptr.path_from_id()
+    op.prop_identifier = prop.identifier
+    op.prop_index = getattr(context, "button_prop_index", -1)
+
+
 # Dependency Installer operators
 
 class MEDIAPIPE_OT_install_dependencies(bpy.types.Operator):
@@ -526,7 +622,7 @@ class MEDIAPIPE_UL_mappings(bpy.types.UIList):
             row.label(text=status_text, icon='FORWARD')
         elif self.layout_type in {'GRID'}:
             layout.alignment = 'CENTER'
-            layout.label(text="", icon='POSE_DATA')
+            layout.label(text="", icon='POSE_HLT')
 
 
 # PANELS
@@ -698,7 +794,7 @@ class MEDIAPIPE_PT_mapping_editor(bpy.types.Panel):
         
         # --- SOURCE SECTION ---
         box_src = layout.box()
-        box_src.label(text="Source (MediaPipe Output)", icon='POSE_DATA')
+        box_src.label(text="Source (MediaPipe Output)", icon='POSE_HLT')
         box_src.prop(mapping, "source_type", text="Type")
         box_src.prop(mapping, "source_prop", text="Feature")
         
@@ -710,6 +806,7 @@ class MEDIAPIPE_PT_mapping_editor(bpy.types.Panel):
         # --- TARGET SECTION ---
         box_tgt = layout.box()
         box_tgt.label(text="Target (Blender Property)", icon='OBJECT_DATA')
+        box_tgt.operator("mediapipe.paste_target", text="Auto-Assign from Clipboard", icon='COPY_ID')
         box_tgt.prop(mapping, "target_type", text="Target Type")
         
         # Dynamic inputs based on target type

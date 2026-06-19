@@ -385,3 +385,209 @@ def apply_mappings(context, settings):
                 import traceback
                 print(f"Blender Mediapipe Control - Mapping Error in '{mapping.name}':\n{traceback.format_exc()}")
                 errored_mappings.add(mapping.name)
+
+
+import re
+
+def set_mapping_target(mapping, id_type, id_name, path_from_id, prop_identifier, prop_index):
+    """Sets target fields on a MediaPipeMappingItem based on resolved ID block and path details."""
+    if id_type == 'Object':
+        obj = bpy.data.objects.get(id_name)
+        if not obj:
+            mapping.target_type = 'CUSTOM'
+            mapping.target_custom_path = f"objects['{id_name}'].{path_from_id}.{prop_identifier}"
+            if prop_index >= 0:
+                mapping.target_custom_path += f"[{prop_index}]"
+            return
+            
+        mapping.target_object = obj
+        
+        # Check if the path is empty (direct object property)
+        if not path_from_id:
+            mapping.target_type = 'OBJECT'
+            tf = None
+            if prop_identifier == 'location':
+                tf = ['LOC_X', 'LOC_Y', 'LOC_Z'][prop_index] if 0 <= prop_index < 3 else 'LOC_X'
+            elif prop_identifier == 'rotation_euler':
+                tf = ['ROT_X', 'ROT_Y', 'ROT_Z'][prop_index] if 0 <= prop_index < 3 else 'ROT_X'
+            elif prop_identifier == 'scale':
+                tf = ['SCALE_X', 'SCALE_Y', 'SCALE_Z'][prop_index] if 0 <= prop_index < 3 else 'SCALE_X'
+            
+            if tf:
+                mapping.target_transform = tf
+            else:
+                mapping.target_type = 'CUSTOM'
+                mapping.target_custom_path = f"objects['{id_name}'].{prop_identifier}"
+                if prop_index >= 0:
+                    mapping.target_custom_path += f"[{prop_index}]"
+                    
+        # Check if it's a modifier
+        elif path_from_id.startswith('modifiers['):
+            parts = re.split(r'["\']', path_from_id)
+            if len(parts) >= 2:
+                mod_name = parts[1]
+                mod = obj.modifiers.get(mod_name)
+                if mod:
+                    if mod.type == 'NODES':
+                        mapping.target_type = 'GEOMETRY_NODE'
+                        mapping.target_modifier = mod_name
+                        socket_name = prop_identifier
+                        if mod.node_group:
+                            if hasattr(mod.node_group, "interface"):
+                                for item in mod.node_group.interface.items:
+                                    if item.item_type == 'SOCKET' and item.in_out == 'INPUT' and item.identifier == prop_identifier:
+                                        socket_name = item.name
+                                        break
+                            else:
+                                for inp in mod.node_group.inputs:
+                                    if inp.identifier == prop_identifier:
+                                        socket_name = inp.name
+                                        break
+                        mapping.target_gn_input = socket_name
+                    else:
+                        mapping.target_type = 'MODIFIER'
+                        mapping.target_modifier = mod_name
+                        mapping.target_modifier_prop = prop_identifier
+                        
+        # Check if it's a pose bone
+        elif path_from_id.startswith('pose.bones['):
+            parts = re.split(r'["\']', path_from_id)
+            if len(parts) >= 2:
+                bone_name = parts[1]
+                mapping.target_type = 'BONE'
+                mapping.target_bone = bone_name
+                tf = None
+                if prop_identifier == 'location':
+                    tf = ['LOC_X', 'LOC_Y', 'LOC_Z'][prop_index] if 0 <= prop_index < 3 else 'LOC_X'
+                elif prop_identifier in ('rotation_euler', 'rotation_quaternion', 'rotation_axis_angle'):
+                    tf = ['ROT_X', 'ROT_Y', 'ROT_Z'][prop_index] if 0 <= prop_index < 3 else 'ROT_X'
+                    if prop_identifier == 'rotation_quaternion' and prop_index >= 0:
+                        tf = ['ROT_X', 'ROT_X', 'ROT_Y', 'ROT_Z'][prop_index] if 0 <= prop_index < 4 else 'ROT_X'
+                elif prop_identifier == 'scale':
+                    tf = ['SCALE_X', 'SCALE_Y', 'SCALE_Z'][prop_index] if 0 <= prop_index < 3 else 'SCALE_X'
+                
+                if tf:
+                    mapping.target_transform = tf
+                else:
+                    mapping.target_type = 'CUSTOM'
+                    mapping.target_custom_path = f"objects['{id_name}'].{path_from_id}.{prop_identifier}"
+                    if prop_index >= 0:
+                        mapping.target_custom_path += f"[{prop_index}]"
+                        
+    elif id_type == 'Key':
+        key_name = ""
+        if path_from_id.startswith('key_blocks['):
+            parts = re.split(r'["\']', path_from_id)
+            if len(parts) >= 2:
+                key_name = parts[1]
+        
+        target_obj = None
+        for o in bpy.data.objects:
+            if o.data and hasattr(o.data, "shape_keys") and o.data.shape_keys:
+                if key_name in o.data.shape_keys.key_blocks:
+                    target_obj = o
+                    break
+                    
+        if target_obj and key_name:
+            mapping.target_type = 'SHAPE_KEY'
+            mapping.target_object = target_obj
+            mapping.target_shape_key = key_name
+        else:
+            mapping.target_type = 'CUSTOM'
+            mapping.target_custom_path = f"shape_keys['{id_name}'].key_blocks['{key_name}'].value"
+    else:
+        coll_name = id_type.lower() + "s"
+        if id_type == 'Material': coll_name = 'materials'
+        elif id_type == 'Light': coll_name = 'lights'
+        elif id_type == 'Camera': coll_name = 'cameras'
+        elif id_type == 'World': coll_name = 'worlds'
+        elif id_type == 'Scene': coll_name = 'scenes'
+        
+        mapping.target_type = 'CUSTOM'
+        path_suffix = f".{path_from_id}" if path_from_id else ""
+        prop_suffix = f".{prop_identifier}" if prop_identifier else ""
+        index_suffix = f"[{prop_index}]" if prop_index >= 0 else ""
+        mapping.target_custom_path = f"{coll_name}['{id_name}']{path_suffix}{prop_suffix}{index_suffix}"
+
+def parse_and_set_clipboard_target(mapping, clipboard_text, active_obj_name):
+    """Parses standard Blender copy data path text and assigns the target parameters."""
+    clipboard_text = clipboard_text.strip()
+    if not clipboard_text:
+        return False, "Clipboard is empty"
+        
+    id_type = 'Object'
+    id_name = active_obj_name
+    path_from_id = ""
+    prop_identifier = ""
+    prop_index = -1
+    
+    if clipboard_text.startswith('bpy.data.'):
+        rest = clipboard_text[9:] # strip 'bpy.data.'
+        if '[' in rest:
+            coll_part, name_and_remainder = rest.split('[', 1)
+            coll_map = {
+                'objects': 'Object',
+                'materials': 'Material',
+                'lights': 'Light',
+                'cameras': 'Camera',
+                'scenes': 'Scene',
+                'worlds': 'World',
+                'shape_keys': 'Key'
+            }
+            coll_singular = coll_part.rstrip('s')
+            found_type = None
+            for k, v in coll_map.items():
+                if coll_part.startswith(k):
+                    found_type = v
+                    break
+            if found_type:
+                id_type = found_type
+            else:
+                id_type = coll_singular.capitalize()
+                
+            quote_char = name_and_remainder[0]
+            if quote_char in ('"', "'"):
+                name_part, remainder = name_and_remainder[1:].split(quote_char, 1)
+                id_name = name_part
+                if remainder.startswith(']'):
+                    remainder = remainder[1:]
+                if remainder.startswith('.'):
+                    remainder = remainder[1:]
+                remainder_path = remainder
+            else:
+                name_part, remainder = name_and_remainder.split(']', 1)
+                id_name = name_part
+                if remainder.startswith('.'):
+                    remainder = remainder[1:]
+                remainder_path = remainder
+        else:
+            return False, "Invalid bpy.data path format"
+    else:
+        if not active_obj_name:
+            return False, "No active object to resolve relative path"
+        remainder_path = clipboard_text
+        
+    index_match = re.search(r'\[(\d+)\]$', remainder_path)
+    if index_match:
+        prop_index = int(index_match.group(1))
+        remainder_path = remainder_path[:index_match.start()]
+        
+    if '.' in remainder_path:
+        path_from_id, prop_identifier = remainder_path.rsplit('.', 1)
+    else:
+        path_from_id = ""
+        prop_identifier = remainder_path
+        
+    if 'shape_keys' in path_from_id:
+        id_type = 'Key'
+        if 'key_blocks[' in path_from_id:
+            shape_key_parts = path_from_id.split('key_blocks[')
+            if len(shape_key_parts) >= 2:
+                key_part = shape_key_parts[1]
+                quote_char = key_part[0]
+                if quote_char in ('"', "'"):
+                    key_name = key_part[1:].split(quote_char)[0]
+                    path_from_id = f'key_blocks["{key_name}"]'
+                    
+    set_mapping_target(mapping, id_type, id_name, path_from_id, prop_identifier, prop_index)
+    return True, f"Mapped target to {id_type} '{id_name}'"

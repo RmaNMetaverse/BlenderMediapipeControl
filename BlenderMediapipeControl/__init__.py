@@ -17,6 +17,8 @@ from .ui import (
     MEDIAPIPE_OT_modal_listener,
     MEDIAPIPE_OT_add_mapping,
     MEDIAPIPE_OT_remove_mapping,
+    MEDIAPIPE_OT_paste_target,
+    MEDIAPIPE_OT_map_active_property,
     MEDIAPIPE_OT_install_dependencies,
     MEDIAPIPE_OT_install_progress_reporter,
     MEDIAPIPE_OT_scan_cameras,
@@ -26,6 +28,7 @@ from .ui import (
     MEDIAPIPE_PT_tracking_settings,
     MEDIAPIPE_PT_mappings,
     MEDIAPIPE_PT_mapping_editor,
+    draw_button_context_menu,
 )
 
 classes = [
@@ -36,6 +39,8 @@ classes = [
     MEDIAPIPE_OT_modal_listener,
     MEDIAPIPE_OT_add_mapping,
     MEDIAPIPE_OT_remove_mapping,
+    MEDIAPIPE_OT_paste_target,
+    MEDIAPIPE_OT_map_active_property,
     MEDIAPIPE_OT_install_dependencies,
     MEDIAPIPE_OT_install_progress_reporter,
     MEDIAPIPE_OT_scan_cameras,
@@ -53,6 +58,9 @@ def register():
     
     # Register global settings in Scene
     bpy.types.Scene.mediapipe_settings = bpy.props.PointerProperty(type=MediaPipeAddonSettings)
+    
+    # Add right-click context menu integration
+    bpy.types.UI_MT_button_context_menu.append(draw_button_context_menu)
 
 def unregister():
     # Stop tracking if active during unregister
@@ -65,6 +73,9 @@ def unregister():
     # Unregister global settings
     if hasattr(bpy.types.Scene, "mediapipe_settings"):
         del bpy.types.Scene.mediapipe_settings
+        
+    # Remove right-click context menu integration
+    bpy.types.UI_MT_button_context_menu.remove(draw_button_context_menu)
         
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
