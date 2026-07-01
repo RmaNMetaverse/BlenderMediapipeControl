@@ -7,7 +7,7 @@ tagline = "Real-time hand and face tracking inside Blender using MediaPipe"
 author = "Arman Jangmiri (aka RmaN)"
 maintainer = "Arman Jangmiri (aka RmaN)"
 blender_version_min = "4.2.0"
-blender_version = ">=4.2.0"
+blender_version_max = "5.0.99"
 license = [
   "SPDX:GPL-3.0-or-later",
 ]
@@ -18,4 +18,19 @@ tags = [
 [permissions]
 camera = "Access webcam feed for body and face tracking"
 
-
+wheels = [
+  "./wheels/mediapipe-0.10.9-cp310-cp310-win_amd64.whl",
+  "./wheels/mediapipe-0.10.9-cp311-cp311-win_amd64.whl",
+  "./wheels/mediapipe-0.10.9-cp312-cp312-win_amd64.whl",
+  "./wheels/opencv_python_headless-4.10.0.84-cp37-abi3-win_amd64.whl",
+  "./wheels/pygrabber-0.2.6-py3-none-any.whl",
+  "./wheels/comtypes-1.4.6-py3-none-any.whl",
+  "./wheels/mediapipe-0.10.9-cp310-cp310-macosx_11_0_arm64.whl",
+  "./wheels/mediapipe-0.10.9-cp311-cp311-macosx_11_0_arm64.whl",
+  "./wheels/mediapipe-0.10.9-cp312-cp312-macosx_11_0_arm64.whl",
+  "./wheels/opencv_python_headless-4.10.0.84-cp37-abi3-macosx_11_0_arm64.whl",
+  "./wheels/mediapipe-0.10.9-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+  "./wheels/mediapipe-0.10.9-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+  "./wheels/mediapipe-0.10.9-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+  "./wheels/opencv_python_headless-4.10.0.84-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+]
