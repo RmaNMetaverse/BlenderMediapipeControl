@@ -3,18 +3,19 @@ id = "blender_mediapipe_control"
 version = "1.0.0"
 type = "add-on"
 name = "Blender Mediapipe Control"
-tagline = "Real-time hand and face tracking inside Blender using MediaPipe."
+tagline = "Real-time hand and face tracking inside Blender using MediaPipe"
 author = "Arman Jangmiri (aka RmaN)"
 maintainer = "Arman Jangmiri (aka RmaN)"
 blender_version_min = "4.2.0"
 blender_version = ">=4.2.0"
 license = [
-  "SPDX:GPL-2.0-or-later",
+  "SPDX:GPL-3.0-or-later",
 ]
 tags = [
   "Animation",
   "Rigging",
 ]
-permissions = [
-  "network",
-]
+[permissions]
+camera = "Access webcam feed for body and face tracking"
+
+
