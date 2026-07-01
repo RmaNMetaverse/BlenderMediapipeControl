@@ -3,9 +3,9 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 import mathutils
 
-from .tracking import tracking_state, MediaPipeTrackerThread
+from .tracking import tracking_state
 from . import tracking
-from .install import DependencyInstaller
+from .install import check_dependencies
 from .mapping import MediaPipeMappingItem, parse_and_set_clipboard_target, set_mapping_target
 
 # Global variable to store viewport draw handler
@@ -21,18 +21,17 @@ def get_cameras_callback(self, context):
 
 def update_thread_flags(settings):
     from . import tracking
-    if tracking.active_thread is not None:
-        tracking.active_thread.track_face = settings.track_face
-        tracking.active_thread.track_hands = settings.track_hands
+    if tracking.active_tracker is not None:
+        tracking.active_tracker.track_face = settings.track_face
+        tracking.active_tracker.track_hands = settings.track_hands
 
 def update_preview_image(context):
     import numpy as np
     
     # Read frame from tracking state
     frame = None
-    with tracking_state.lock:
-        if tracking_state.preview_frame is not None:
-            frame = tracking_state.preview_frame.copy()
+    if tracking_state.preview_frame is not None:
+        frame = tracking_state.preview_frame.copy()
             
     if frame is not None:
         # Ensure the Blender image exists
@@ -101,10 +100,9 @@ def _draw_callback_3d_safe(self, context):
     if settings.anchor_object:
         anchor_mat = settings.anchor_object.matrix_world
         
-    with tracking_state.lock:
-        face_pts = tracking_state.face_landmarks_3d.copy()
-        hand_l_pts = tracking_state.hand_l_landmarks_3d.copy()
-        hand_r_pts = tracking_state.hand_r_landmarks_3d.copy()
+    face_pts = tracking_state.face_landmarks_3d.copy()
+    hand_l_pts = tracking_state.hand_l_landmarks_3d.copy()
+    hand_r_pts = tracking_state.hand_r_landmarks_3d.copy()
         
     # Setup GPU shader
     try:
@@ -240,19 +238,20 @@ def _draw_callback_2d_safe(self, context):
 class MEDIAPIPE_OT_start_tracking(bpy.types.Operator):
     bl_idname = "mediapipe.start_tracking"
     bl_label = "Start Tracking"
-    bl_description = "Start the webcam MediaPipe tracking thread"
+    bl_description = "Start the webcam MediaPipe tracking"
     
     def execute(self, context):
-        if not DependencyInstaller.is_installed():
-            self.report({'ERROR'}, "Dependencies not installed. Please install them in the MediaPipe panel.")
+        missing_deps = check_dependencies()
+        if missing_deps:
+            self.report({'ERROR'}, f"Missing dependencies: {', '.join(missing_deps)}. Please bundle them in wheels/.")
             return {'CANCELLED'}
             
         settings = context.scene.mediapipe_settings
         
-        # Stop existing thread if running
-        if tracking.active_thread is not None:
-            tracking.active_thread.stop()
-            tracking.active_thread = None
+        # Stop existing tracker if running
+        if tracking.active_tracker is not None:
+            tracking.active_tracker.stop()
+            tracking.active_tracker = None
             
         # Register Viewport Drawing
         global draw_handler, draw_handler_2d
@@ -261,19 +260,23 @@ class MEDIAPIPE_OT_start_tracking(bpy.types.Operator):
         if draw_handler_2d is None:
             draw_handler_2d = bpy.types.SpaceView3D.draw_handler_add(draw_callback_2d, (self, context), 'WINDOW', 'POST_PIXEL')
             
-        # Start tracking thread
+        # Start tracking
         try:
             camera_idx = int(settings.camera_device)
         except ValueError:
             camera_idx = 0
             
-        tracking.active_thread = MediaPipeTrackerThread(
+        tracking.active_tracker = tracking.MediaPipeTracker(
             camera_index=camera_idx,
             target_fps=settings.fps,
             track_face=settings.track_face,
             track_hands=settings.track_hands
         )
-        tracking.active_thread.start()
+        success = tracking.active_tracker.start()
+        if not success:
+            tracking.active_tracker = None
+            self.report({'ERROR'}, "Failed to start MediaPipe tracker (camera may be in use).")
+            return {'CANCELLED'}
         
         # Enable tracking setting
         settings.tracking_active = True
@@ -294,10 +297,31 @@ class MEDIAPIPE_OT_stop_tracking(bpy.types.Operator):
         settings = context.scene.mediapipe_settings
         settings.tracking_active = False
         
-        # Stop thread
-        if tracking.active_thread is not None:
-            tracking.active_thread.stop()
-            tracking.active_thread = None
+        # Stop tracker
+        if tracking.active_tracker is not None:
+            tracking.active_tracker.stop()
+            tracking.active_tracker = None
+            
+        # Remove draw callback
+        global draw_handler, draw_handler_2d
+        if draw_handler is not None:
+            bpy.types.SpaceView3D.draw_handler_remove(draw_handler, 'WINDOW')
+            draw_handler = None
+        if draw_handler_2d is not None:
+            bpy.types.SpaceView3D.draw_handler_remove(draw_handler_2d, 'WINDOW')
+            draw_handler_2d = None
+            
+        # Clear preview image to black
+        img = bpy.data.images.get("MediaPipe_Preview")
+        if img:
+            try:
+                img.pixels.foreach_set([0.0] * (320 * 240 * 4))
+                img.tag_redraw()
+            except Exception:
+                pass
+
+        self.report({'INFO'}, "Blender Mediapipe Control: Tracking stopped")
+        return {'FINISHED'}
             
         # Remove draw callback
         global draw_handler, draw_handler_2d
@@ -324,19 +348,23 @@ class MEDIAPIPE_OT_stop_tracking(bpy.types.Operator):
 class MEDIAPIPE_OT_modal_listener(bpy.types.Operator):
     bl_idname = "mediapipe.modal_listener"
     bl_label = "Blender Mediapipe Control Tracking Listener"
-    bl_description = "Listens to background MediaPipe data and applies it to Blender in the main thread"
+    bl_description = "Processes MediaPipe frames and applies them to Blender"
     
     _timer = None
     
     def modal(self, context, event):
         settings = context.scene.mediapipe_settings
         
-        # Cancel condition: tracking turned off or thread stopped
-        if not settings.tracking_active or tracking.active_thread is None or not tracking.active_thread.running:
+        # Cancel condition: tracking turned off or tracker stopped
+        if not settings.tracking_active or tracking.active_tracker is None or not tracking.active_tracker.running:
             self.cancel(context)
             return {'FINISHED'}
             
         if event.type == 'TIMER':
+            # Process one frame synchronously
+            if tracking.active_tracker is not None:
+                tracking.active_tracker.process_one_frame()
+                
             # Apply mappings
             from .mapping import apply_mappings
             apply_mappings(context, settings)
@@ -495,58 +523,6 @@ def draw_button_context_menu(self, context):
     op.prop_index = getattr(context, "button_prop_index", -1)
 
 
-# Dependency Installer operators
-
-class MEDIAPIPE_OT_install_dependencies(bpy.types.Operator):
-    bl_idname = "mediapipe.install_dependencies"
-    bl_label = "Install Python Dependencies"
-    bl_description = "Install MediaPipe and OpenCV packages locally inside the addon"
-    
-    def execute(self, context):
-        success = DependencyInstaller.install(force=True)
-        if success:
-            bpy.ops.mediapipe.install_progress_reporter('INVOKE_DEFAULT')
-        else:
-            self.report({'WARNING'}, "Dependency installation is already running.")
-        return {'FINISHED'}
-
-
-class MEDIAPIPE_OT_install_progress_reporter(bpy.types.Operator):
-    bl_idname = "mediapipe.install_progress_reporter"
-    bl_label = "Blender Mediapipe Control Installation Reporter"
-    
-    _timer = None
-    
-    def modal(self, context, event):
-        if event.type == 'TIMER':
-            status, progress, is_installing, err = DependencyInstaller.get_status()
-            
-            # Update area header or redraw panel to show progress
-            context.area.tag_redraw()
-            
-            if not is_installing:
-                if DependencyInstaller.is_installed():
-                    self.report({'INFO'}, "Blender Mediapipe Control dependencies installed successfully!")
-                else:
-                    self.report({'ERROR'}, f"Installation failed. Check error log in panel.")
-                self.cancel(context)
-                return {'FINISHED'}
-                
-        return {'PASS_THROUGH'}
-        
-    def execute(self, context):
-        wm = context.window_manager
-        self._timer = wm.event_timer_add(0.2, window=context.window)
-        wm.modal_handler_add(self)
-        return {'RUNNING_MODAL'}
-        
-    def cancel(self, context):
-        wm = context.window_manager
-        if self._timer:
-            wm.event_timer_remove(self._timer)
-            self._timer = None
-
-
 # Operator to scan system cameras
 class MEDIAPIPE_OT_scan_cameras(bpy.types.Operator):
     bl_idname = "mediapipe.scan_cameras"
@@ -555,8 +531,9 @@ class MEDIAPIPE_OT_scan_cameras(bpy.types.Operator):
     
     def execute(self, context):
         global detected_cameras
-        if not DependencyInstaller.is_installed():
-            self.report({'ERROR'}, "Dependencies not installed. Please install them first.")
+        missing_deps = check_dependencies()
+        if missing_deps:
+            self.report({'ERROR'}, f"Missing dependencies: {', '.join(missing_deps)}. Please bundle wheels/ first.")
             return {'CANCELLED'}
             
         try:
@@ -662,11 +639,12 @@ class MEDIAPIPE_PT_main(bpy.types.Panel):
             det_row.label(text="Hand L" if hand_l_ok else "No Hand L", icon='POSE_HLT' if hand_l_ok else 'RADIOBUT_OFF')
             det_row.label(text="Hand R" if hand_r_ok else "No Hand R", icon='POSE_HLT' if hand_r_ok else 'RADIOBUT_OFF')
         else:
-            if DependencyInstaller.is_installed():
+            missing_deps = check_dependencies()
+            if not missing_deps:
                 box.operator("mediapipe.start_tracking", icon='PLAY', text="Start Tracker")
             else:
-                box.label(text="Dependencies not installed!", icon='ERROR')
-                box.operator("mediapipe.install_dependencies", icon='IMPORT', text="Install MediaPipe & OpenCV")
+                box.label(text="Dependencies missing!", icon='ERROR')
+                box.label(text="Please bundle the wheels in the wheels/ folder.")
 
 
 class MEDIAPIPE_PT_installation(bpy.types.Panel):
@@ -680,28 +658,19 @@ class MEDIAPIPE_PT_installation(bpy.types.Panel):
     
     def draw(self, context):
         layout = self.layout
-        status, progress, is_installing, err = DependencyInstaller.get_status()
+        missing_deps = check_dependencies()
         
         box = layout.box()
-        if DependencyInstaller.is_installed():
+        if not missing_deps:
             box.label(text="Status: Core Libraries Installed", icon='CHECKBOX_HLT')
-            box.operator("mediapipe.install_dependencies", icon='FILE_REFRESH', text="Reinstall/Update")
+            box.label(text="Loaded via bundled wheels", icon='INFO')
         else:
             box.label(text="Status: Dependencies Missing", icon='PANEL_CLOSE')
-            box.operator("mediapipe.install_dependencies", icon='IMPORT', text="Install Libraries (Local)")
-            
-        if is_installing:
             col = box.column(align=True)
-            col.label(text=status)
-            col.progress(factor=progress)
-            
-        if err:
-            box.label(text="Error Log:", icon='ERROR')
-            row = box.row()
-            # Multi-line display of errors
-            text_area = row.column()
-            for line in err.split('\n')[:5]:  # limit lines
-                text_area.label(text=line)
+            col.label(text="Missing modules:")
+            for dep in missing_deps:
+                col.label(text=f"- {dep}", icon='DOT')
+            box.label(text="Please bundle these wheels in the wheels/ folder.")
 
 
 class MEDIAPIPE_PT_tracking_settings(bpy.types.Panel):
@@ -797,10 +766,8 @@ class MEDIAPIPE_PT_mapping_editor(bpy.types.Panel):
         box_src.label(text="Source (MediaPipe Output)", icon='POSE_HLT')
         box_src.prop(mapping, "source_type", text="Type")
         box_src.prop(mapping, "source_prop", text="Feature")
-        
         # Live value display
-        with tracking_state.lock:
-            val = tracking_state.features.get(mapping.source_prop, 0.0)
+        val = tracking_state.features.get(mapping.source_prop, 0.0)
             
         row_live = box_src.row(align=True)
         row_live.label(text=f"Live Value: {val:.3f}", icon='PLAY')
@@ -810,8 +777,7 @@ class MEDIAPIPE_PT_mapping_editor(bpy.types.Panel):
             box_all = box_src.box()
             box_all.label(text="All Detected Features:", icon='INFO')
             grid = box_all.grid_flow(columns=2, align=True)
-            with tracking_state.lock:
-                features_copy = tracking_state.features.copy()
+            features_copy = tracking_state.features.copy()
             for key, value in sorted(features_copy.items()):
                 is_active = (key == mapping.source_prop)
                 lbl_text = f"* {key}: {value:.3f}" if is_active else f"{key}: {value:.3f}"
